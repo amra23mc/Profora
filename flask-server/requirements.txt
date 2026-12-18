@@ -1,0 +1,14 @@
+flask
+flask-cors
+pydub
+numpy
+scipy
+matplotlib
+edge-tts
+pyttsx3
+torch
+transformers
+accelerate
+huggingface_hub
+g2p_en
+pytest

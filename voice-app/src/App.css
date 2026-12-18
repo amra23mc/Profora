@@ -74,3 +74,62 @@ p{
   color: aliceblue;
   margin: 1rem;
 }
+.feedback{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.overall{
+  font-size: 1.3rem;
+  margin-bottom: 0.5rem;
+}
+
+.word-row{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
+.word{
+  font-size: 1.2rem;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  color: #111;
+}
+
+.word-good{ background: #8ce99a; }
+.word-fair{ background: #ffe066; }
+.word-poor{ background: #ff8787; }
+.word-selected{ border-color: aliceblue; }
+
+.score-good{ color: #8ce99a; }
+.score-fair{ color: #ffe066; }
+.score-poor{ color: #ff8787; }
+
+.hint, .heard{
+  font-size: 0.85rem;
+  opacity: 0.7;
+}
+
+.phones{
+  color: aliceblue;
+  border-collapse: collapse;
+  margin: 0.5rem;
+}
+
+.phones th, .phones td{
+  padding: 4px 14px;
+  text-align: center;
+}
+
+.phone-good td{ color: #8ce99a; }
+.phone-fair td{ color: #ffe066; }
+.phone-poor td{ color: #ff8787; }
+
+.error{
+  color: #ff8787;
+}
