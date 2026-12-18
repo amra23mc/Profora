@@ -9,13 +9,16 @@ import numpy as np
 import pytest
 import torch
 
-from pronunciation import ARPABET, PhoneInventory, Word, score_emissions
+from pronunciation import ARPABET, R_COLORED, PhoneInventory, Word, score_emissions
 
 
 def make_vocab():
     symbols = {"<pad>"}
     for _, candidates, extras in ARPABET.values():
         symbols.update(candidates)
+        symbols.update(extras)
+    for combined, extras in R_COLORED.values():
+        symbols.add(combined)
         symbols.update(extras)
     vocab = {"<pad>": 0}
     for s in sorted(symbols - {"<pad>"}):
@@ -48,7 +51,7 @@ def emissions_for(spoken, frames_per_phone=3, gap=2):
 
 
 def word(text, arpa):
-    return Word(text=text, phones=[INV.phone(p) for p in arpa])
+    return Word(text=text, phones=INV.phones(arpa))
 
 
 CAT = [word("cat", ["K", "AE1", "T"])]
@@ -116,3 +119,18 @@ def test_stress_specific_mapping():
     assert INV.phone("AH1").ipa == "ʌ"
     assert INV.phone("ER0").ipa == "ɚ"
     assert INV.phone("IY1").primary == (VOCAB["iː"],)
+
+
+def test_r_colored_vowel_is_merged_and_split_form_accepted():
+    clear = word("clear", ["K", "L", "IH1", "R"])
+    assert [p.ipa for p in clear.phones] == ["k", "l", "ɪr"]
+    for spoken in (["k", "l", "ɪɹ"], ["k", "l", "ɪ", "ɹ"]):
+        res = score_emissions(emissions_for(spoken), [clear], INV)
+        assert all(p["status"] == "good" for p in phones_of(res)), spoken
+
+
+def test_dropped_r_is_flagged():
+    car = word("car", ["K", "AA1", "R"])
+    res = score_emissions(emissions_for(["k", "ɑː"]), [car], INV)
+    vowel_r = phones_of(res)[1]
+    assert vowel_r["status"] == "poor" and vowel_r["heard"] == "ɑː"

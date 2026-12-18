@@ -18,6 +18,8 @@ Pipeline
    (reported back as what was "heard") fits better. This substitution-based
    formulation avoids the frame-averaging of classic GOP, which is unreliable
    for CTC models because their posteriors are "peaky" (mostly blank frames).
+   Scoring runs twice: the first pass picks which accepted variant the speaker
+   used at each position, the second rescores with those variants as context.
 4. Viterbi forced alignment of the canonical sequence gives word timings.
 
 Phoneme variants that are normal in General American English (flapped T,
@@ -87,6 +89,23 @@ ARPABET = {
     "ZH": ("ʒ", ["ʒ"], []),
 }
 
+# The espeak-trained model has single tokens for many vowel + R sequences
+# ("clear" -> k l ɪɹ). Pairs of ARPAbet phones are merged into one phone when
+# the model has such a token; the split form (vowel, then R) is accepted too.
+# (first, second) -> (combined token, other combined tokens also accepted)
+R_COLORED = {
+    ("IH", "R"): ("ɪɹ", []),
+    ("IY", "R"): ("ɪɹ", []),
+    ("EH", "R"): ("ɛɹ", []),
+    ("EY", "R"): ("ɛɹ", []),
+    ("UH", "R"): ("ʊɹ", ["ɔːɹ", "oːɹ"]),
+    ("UW", "R"): ("ʊɹ", ["ɔːɹ", "oːɹ"]),
+    ("AA", "R"): ("ɑːɹ", []),
+    ("AO", "R"): ("ɔːɹ", ["oːɹ"]),
+    ("OW", "R"): ("oːɹ", ["ɔːɹ"]),
+    ("AY", "ER"): ("aɪɚ", ["aɪə"]),
+}
+
 Tokens = tuple  # a phone as a tuple of model token ids (usually length 1)
 
 
@@ -124,12 +143,20 @@ class PhoneInventory:
                     accepted.append(alt)
             self.entries[key] = (ipa, primary, accepted)
 
+        # Vowel + R pairs the model has a single token for.
+        self.r_colored = {}
+        for pair, (combined, extras) in R_COLORED.items():
+            if combined in vocab:
+                others = [(vocab[e],) for e in extras if e in vocab]
+                self.r_colored[pair] = ((vocab[combined],), others)
+
         # Every phone the scorer may propose as a substitution.
         self.competitors = []
-        for _, _, accepted in self.entries.values():
-            for toks in accepted:
-                if toks not in self.competitors:
-                    self.competitors.append(toks)
+        candidates = [a for _, _, acc in self.entries.values() for a in acc]
+        candidates += [c for c, _ in self.r_colored.values()]
+        for toks in candidates:
+            if toks not in self.competitors:
+                self.competitors.append(toks)
 
     def _resolve(self, symbol: str):
         if symbol in self.vocab:
@@ -148,8 +175,35 @@ class PhoneInventory:
         ipa, primary, accepted = self.entries[key]
         return Phone(arpa=base, ipa=ipa, primary=primary, accepted=list(accepted))
 
+    def phones(self, arpa_sequence: list) -> list:
+        """ARPAbet phones of one word -> Phones, merging vowel + R pairs."""
+        phones, i = [], 0
+        while i < len(arpa_sequence):
+            first = self.phone(arpa_sequence[i])
+            if i + 1 < len(arpa_sequence):
+                second = self.phone(arpa_sequence[i + 1])
+                merged = self.r_colored.get((first.arpa, second.arpa))
+                if merged:
+                    combined, others = merged
+                    accepted = [combined] + others
+                    for v in first.accepted[:2]:
+                        split = v + second.primary
+                        if split not in accepted:
+                            accepted.append(split)
+                    phones.append(Phone(arpa=f"{first.arpa} {second.arpa}",
+                                        ipa=first.ipa + second.ipa,
+                                        primary=combined, accepted=accepted))
+                    i += 2
+                    continue
+            phones.append(first)
+            i += 1
+        return phones
+
     def label(self, toks: Tokens) -> str:
-        return "".join(self.id_to_token[t] for t in toks) if toks else "∅"
+        if not toks:
+            return "∅"
+        # Use the same symbols as the expected-phone display (r, g).
+        return "".join(self.id_to_token[t] for t in toks).replace("ɹ", "r").replace("ɡ", "g")
 
 
 # --------------------------------------------------------------------------
@@ -261,39 +315,50 @@ def score_emissions(log_probs: torch.Tensor, words: list, inventory: PhoneInvent
     def flatten(choice):
         return [remap[t] for toks in choice for t in toks]
 
-    canonical = [p.primary for p in phones]
-    candidates = inventory.competitors + [()]  # () = phone deleted
+    shared = inventory.competitors + [()]  # () = phone deleted
+    # Each position is scored against the shared competitors plus any of its
+    # own accepted variants (e.g. a split vowel + R) not already among them.
+    position_candidates = [shared + [a for a in p.accepted if a not in shared]
+                           for p in phones]
 
-    sequences = [flatten(canonical)]
-    for i in range(len(phones)):
-        for cand in candidates:
-            sequences.append(flatten(canonical[:i] + [cand] + canonical[i + 1:]))
-
-    if sub_lp.shape[0] < len(sequences[0]):
+    if sub_lp.shape[0] < len(flatten([p.primary for p in phones])):
         raise ValueError("Recording is too short for the target sentence")
 
-    ll = _sequence_log_likelihoods(sub_lp, sequences, blank)
-    if not np.isfinite(ll[0]):
-        raise ValueError("Recording is too short for the target sentence")
+    def score_positions(context):
+        """CTC log-likelihood of every candidate at every position, with the
+        rest of the sentence fixed to `context`."""
+        sequences, offsets = [flatten(context)], []
+        for i, candidates in enumerate(position_candidates):
+            offsets.append(len(sequences))
+            for cand in candidates:
+                sequences.append(flatten(context[:i] + [cand] + context[i + 1:]))
+        ll = _sequence_log_likelihoods(sub_lp, sequences, blank)
+        if not np.isfinite(ll[0]):
+            raise ValueError("Recording is too short for the target sentence")
+        return [ll[o: o + len(c)] for o, c in zip(offsets, position_candidates)]
 
-    n_cand = len(candidates)
-    best_variant = []
+    def best_accepted(rows):
+        return [p.accepted[int(np.argmax([row[cands.index(a)] for a in p.accepted]))]
+                for p, row, cands in zip(phones, rows, position_candidates)]
+
+    # Pass 1 picks the accepted variant the speaker used at each position
+    # (e.g. flapped vs. released T); pass 2 rescores with those variants as
+    # context, so a legitimate variant doesn't lower its neighbours' scores.
+    rows = score_positions([p.primary for p in phones])
+    best_variant = best_accepted(rows)
+    rows = score_positions(best_variant)
+    best_variant = best_accepted(rows)
+
     phone_results = []
-    for i, phone in enumerate(phones):
-        row = ll[1 + i * n_cand: 1 + (i + 1) * n_cand]
-        acc_scores = [row[candidates.index(a)] if a in candidates else -np.inf
-                      for a in phone.accepted]
-        acc_idx = int(np.argmax(acc_scores))
-        acc_ll = acc_scores[acc_idx]
-        best_variant.append(phone.accepted[acc_idx])
-
+    for phone, row, candidates, variant in zip(phones, rows, position_candidates, best_variant):
+        acc_ll = row[candidates.index(variant)]
         rejected = [(row[j], cand) for j, cand in enumerate(candidates)
                     if cand not in phone.accepted]
         rej_ll, rej_cand = max(rejected, key=lambda x: x[0])
 
         gop = float(np.clip(acc_ll - rej_ll, -50.0, 50.0))
         score = gop_to_score(gop)
-        heard = phone.accepted[acc_idx] if gop >= 0 else rej_cand
+        heard = variant if gop >= 0 else rej_cand
         phone_results.append({
             "arpa": phone.arpa,
             "expected": phone.ipa,
@@ -362,7 +427,17 @@ class PronunciationScorer:
         words = []
         for token in re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", text):
             arpa = [p for p in self.g2p(token) if p[:1].isalpha()]
-            phones = [self.inventory.phone(p) for p in arpa]
+            phones = self.inventory.phones(arpa)
+            # Accept the dictionary's other pronunciations of the word when they
+            # line up phone for phone ("and": /ənd/ or /ænd/).
+            for alt in self.g2p.cmu.get(token.lower(), []):
+                alt_phones = self.inventory.phones(alt)
+                if len(alt_phones) != len(phones):
+                    continue
+                for phone, alt_phone in zip(phones, alt_phones):
+                    for variant in alt_phone.accepted:
+                        if variant not in phone.accepted:
+                            phone.accepted.append(variant)
             if phones:
                 words.append(Word(text=token, phones=phones))
         return words

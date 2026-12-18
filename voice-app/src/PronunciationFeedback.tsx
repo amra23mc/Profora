@@ -48,7 +48,7 @@ export default function PronunciationFeedback({ result }: { result: ScoreResult 
           </button>
         ))}
       </div>
-      <p className="hint">Click a word to see each sound.</p>
+      <p className="hint">Click a word to see each sound. A ✓ with a low score means the sound was right but unclear.</p>
 
       {word && (
         <table className="phones">
@@ -63,7 +63,7 @@ export default function PronunciationFeedback({ result }: { result: ScoreResult 
             {word.phones.map((p, i) => (
               <tr key={i} className={`phone-${p.status}`}>
                 <td>/{p.expected}/</td>
-                <td>{p.status === 'good' ? '✓' : p.heard === '∅' ? 'missing' : `/${p.heard}/`}</td>
+                <td>{p.gop >= 0 ? '✓' : p.heard === '∅' ? 'missing' : `/${p.heard}/`}</td>
                 <td>{p.score}%</td>
               </tr>
             ))}
