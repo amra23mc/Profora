@@ -1,6 +1,7 @@
 import { useVoiceVisualizer, VoiceVisualizer } from "react-voice-visualizer-react19";
 import { useState, useEffect } from 'react'
 import axios from 'axios';
+import PronunciationFeedback, { type ScoreResult } from './PronunciationFeedback';
 
 export default function Recording() {
   // Initialize controls
@@ -10,7 +11,9 @@ export default function Recording() {
   const playbackControls = useVoiceVisualizer();
   const { setPreloadedAudioBlob } = playbackControls;
 
-  const [result, setresult] = useState()  
+  const [result, setResult] = useState<ScoreResult | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [scoring, setScoring] = useState(false)
   const [text, setText] = useState()
 
   // Automatically triggers once on initial page load
@@ -22,6 +25,8 @@ export default function Recording() {
   const getText = async () => {
     const res = await axios.post("http://localhost:5000/text")
     setText(res.data)
+    setResult(null)
+    setError(null)
 
     getAudio()
   }
@@ -39,7 +44,7 @@ export default function Recording() {
       }
   }
 
-  const getresemblyzer = async () => {
+  const getScore = async () => {
     if(!recordedBlob) return;
 
     const audioFile = new File([recordedBlob], "audio.webm", {
@@ -50,9 +55,19 @@ export default function Recording() {
     const formData = new FormData();
     formData.append("audioFile", audioFile)
 
-    const res = await axios.post("http://localhost:5000/resemblyzer", formData)
-    setresult(res.data)
-    console.log(result)
+    setScoring(true)
+    setError(null)
+    try {
+      const res = await axios.post("http://localhost:5000/score", formData)
+      setResult(res.data)
+    } catch (err) {
+      setResult(null)
+      setError(axios.isAxiosError(err) && err.response?.data?.error
+        ? err.response.data.error
+        : "Could not score the recording.")
+    } finally {
+      setScoring(false)
+    }
   }
 
   return (
@@ -68,8 +83,11 @@ export default function Recording() {
       
       <VoiceVisualizer controls={recorderControls} />
       <div>
-          <button type='button' className='button btn-gradient btn btn-primary' onClick={getresemblyzer}>Calculate</button>
-          <p>Accuracy: {result}%</p>
+          <button type='button' className='button btn-gradient btn btn-primary' onClick={getScore} disabled={scoring}>
+            {scoring ? "Scoring..." : "Calculate"}
+          </button>
+          {error && <p className="error">{error}</p>}
+          {result && <PronunciationFeedback result={result} />}
       </div>
     </div>
   );

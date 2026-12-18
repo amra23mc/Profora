@@ -15,8 +15,7 @@ AudioSegment.converter = os.path.join(ffmpeg_bin_path, "ffmpeg.exe")
 AudioSegment.ffprobe = os.path.join(ffmpeg_bin_path, "ffprobe.exe")
 
 
-from resemblyzer import VoiceEncoder, preprocess_wav
-import numpy as np
+from pronunciation import PronunciationScorer, load_wav
 
 import pyttsx3
 import edge_tts
@@ -27,7 +26,8 @@ from transformers import AutoTokenizer, AutoModelForCausalLM
 from scipy.io.wavfile import read
 import matplotlib.pyplot as plt
 
-encoder = VoiceEncoder()
+# Loaded once at startup; the first run downloads the wav2vec2 model (~1.2 GB).
+scorer = PronunciationScorer()
 
 app = Flask(__name__)
 CORS(app)
@@ -82,14 +82,8 @@ def sendAudio():
     return send_file("uploads/reference.wav", mimetype="audio/wav")
 
 
-@app.route("/resemblyzer", methods = ["POST"])
-def resemblyzer():
-    # engine = pyttsx3.init()
-
-    # engine.setProperty('rate', 150)
-    # engine.setProperty('volume', 1.0)
-    
-
+@app.route("/score", methods = ["POST"])
+def score():
     if 'audioFile' not in request.files:
         return jsonify({"error": "No file payload detected in request keys"}), 400
 
@@ -107,27 +101,21 @@ def resemblyzer():
         wav_path = os.path.join(app.config['UPLOAD_FOLDER'], wav_filename)
 
         audio = AudioSegment.from_file(webm_path)
-        audio = audio.set_frame_rate(16000).set_channels(1)
+        audio = audio.set_frame_rate(16000).set_channels(1).set_sample_width(2)
         audio.export(wav_path, format = "wav")
 
         global thefilepath
         thefilepath = wav_path
-        
+
         os.remove(webm_path)
     except Exception as e:
         return jsonify({"error": f"Failed to save file: {str(e)}"}), 500
-    
 
-    wav1 = preprocess_wav(Path(wav_path))
-    wav2 = preprocess_wav(Path("uploads/reference.wav"))
+    try:
+        result = scorer.score(load_wav(wav_path), text)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 422
 
-    embed1 = encoder.embed_utterance(wav1)
-    embed2 = encoder.embed_utterance(wav2)
-
-    similarity = np.dot(embed1, embed2,) / (np.linalg.norm(embed1) * np.linalg.norm(embed2))
-
-    result = int(similarity * 100)
-    
     return jsonify(result)
 
 @app.route("/plotlib", methods = ["POST"])
